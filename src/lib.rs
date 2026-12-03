@@ -1,6 +1,6 @@
 //! SigmaOS-apt-file — Debian Contents-index file→package search.
 //!
-//! Inspired by Debian's `apt-file`: searches the `Contents` index (which maps
+//! SigmaOS-native component's `apt-file`: searches the `Contents` index (which maps
 //! every shipped file path to the package(s) containing it) so users can ask
 //! "which package provides /usr/bin/foo?". Parses `Contents-<arch>` stanza
 //! blocks (`Package`, `Path` continuation lists) into an index and answers
