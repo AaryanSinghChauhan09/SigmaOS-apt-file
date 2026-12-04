@@ -50,7 +50,6 @@ impl ContentsIndex {
         let mut idx = ContentsIndex::new();
         let mut cur_name: Option<String> = None;
         let mut cur_paths: Vec<String> = Vec::new();
-        let mut last_was_path = false;
 
         let mut flush = |name: &mut Option<String>, paths: &mut Vec<String>| {
             if let Some(n) = name.take() {
@@ -68,24 +67,17 @@ impl ContentsIndex {
         for raw in input.lines() {
             let line = raw.trim_end();
             if line.trim().is_empty() {
-                last_was_path = false;
                 continue;
             }
             if let Some(rest) = line.strip_prefix("Package:") {
                 flush(&mut cur_name, &mut cur_paths);
                 cur_name = Some(rest.trim().to_string());
-                last_was_path = false;
             } else if line.starts_with(' ') || line.starts_with('\t') {
                 // Continuation: a path line inside a Path field.
                 let p = line.trim();
                 if !p.is_empty() && !p.starts_with("Path:") {
                     cur_paths.push(p.to_string());
-                    last_was_path = true;
                 }
-            } else if line.starts_with("Path:") {
-                last_was_path = true;
-            } else {
-                last_was_path = false;
             }
         }
         flush(&mut cur_name, &mut cur_paths);
@@ -107,7 +99,10 @@ impl ContentsIndex {
 
     /// Paths shipped by `package`.
     pub fn files_of(&self, package: &str) -> &[String] {
-        self.by_package.get(package).map(Vec::as_slice).unwrap_or(&[])
+        self.by_package
+            .get(package)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// Packages owning any path containing `needle` (case-sensitive substring).
