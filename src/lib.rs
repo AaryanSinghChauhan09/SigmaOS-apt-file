@@ -2,9 +2,10 @@
 //!
 //! SigmaOS-native component's `apt-file`: searches the `Contents` index (which maps
 //! every shipped file path to the package(s) containing it) so users can ask
-//! "which package provides /usr/bin/foo?". Parses `Contents-<arch>` stanza
-//! blocks (`Package`, `Path` continuation lists) into an index and answers
-//! path/glob lookups.
+//! "which package provides /usr/bin/foo?". Parses real `Contents-<arch>`
+//! records — one per line, `<path> <section>/<package>[,<section>/<package>…]`
+//! where the path may itself contain spaces and the package list is the
+//! final whitespace-separated token — into an index for path lookups.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -44,43 +45,64 @@ impl ContentsIndex {
         Self::default()
     }
 
-    /// Parse `Contents-<arch>` text. Records are deb822-like stanzas:
-    /// `Package: name` then ` ` -continued `Path` lines listing files.
+    /// Parse `Contents-<arch>` text. Each record is one line:
+    /// `<path><ws><section>/<package>[,<section>/<package>…]` — the
+    /// package list is the final whitespace-separated token (paths may
+    /// contain spaces), entries are comma-separated `section/name`
+    /// pairs, and an optional `=version` suffix is stripped.
     pub fn parse(input: &str) -> ComponentResult<Self> {
         let mut idx = ContentsIndex::new();
-        let mut cur_name: Option<String> = None;
-        let mut cur_paths: Vec<String> = Vec::new();
-
-        let mut flush = |name: &mut Option<String>, paths: &mut Vec<String>| {
-            if let Some(n) = name.take() {
-                paths.sort();
-                paths.dedup();
-                for p in paths.iter() {
-                    idx.by_path.entry(p.clone()).or_default().push(n.clone());
-                }
-                idx.by_package.insert(n, std::mem::take(paths));
-            } else {
-                paths.clear();
-            }
-        };
-
         for raw in input.lines() {
-            let line = raw.trim_end();
-            if line.trim().is_empty() {
+            let line = raw.trim();
+            if line.is_empty() {
                 continue;
             }
-            if let Some(rest) = line.strip_prefix("Package:") {
-                flush(&mut cur_name, &mut cur_paths);
-                cur_name = Some(rest.trim().to_string());
-            } else if line.starts_with(' ') || line.starts_with('\t') {
-                // Continuation: a path line inside a Path field.
-                let p = line.trim();
-                if !p.is_empty() && !p.starts_with("Path:") {
-                    cur_paths.push(p.to_string());
+            // split at the last whitespace run: left = path (may contain
+            // spaces), right = comma-separated package list (never does)
+            let Some((path, pkgs)) = line.rsplit_once(char::is_whitespace) else {
+                continue;
+            };
+            let path = path.trim_end();
+            if path.is_empty() {
+                continue;
+            }
+            let mut owners = Vec::new();
+            for tok in pkgs.split(',') {
+                let name = tok.trim();
+                // real entries are `section/package`; anything else
+                // (headers, junk) is skipped
+                let Some((_, pkg)) = name.split_once('/') else {
+                    continue;
+                };
+                let pkg = pkg.split('=').next().unwrap_or(pkg).trim();
+                if !pkg.is_empty() {
+                    owners.push(name.split('=').next().unwrap_or(name).trim().to_string());
                 }
             }
+            owners.sort();
+            owners.dedup();
+            if owners.is_empty() {
+                continue;
+            }
+            for pkg in &owners {
+                idx.by_package
+                    .entry(pkg.clone())
+                    .or_default()
+                    .push(path.to_string());
+            }
+            idx.by_path
+                .entry(path.to_string())
+                .or_default()
+                .extend(owners);
         }
-        flush(&mut cur_name, &mut cur_paths);
+        for paths in idx.by_package.values_mut() {
+            paths.sort();
+            paths.dedup();
+        }
+        for pkgs in idx.by_path.values_mut() {
+            pkgs.sort();
+            pkgs.dedup();
+        }
         Ok(idx)
     }
 
@@ -89,8 +111,11 @@ impl ContentsIndex {
         self.by_package.keys().map(String::as_str).collect()
     }
 
-    /// Packages that ship exactly `path`.
+    /// Packages that ship exactly `path`. A leading `/` is ignored —
+    /// index paths are stored without one, but users type absolute
+    /// paths (`/usr/bin/foo`).
     pub fn owners(&self, path: &str) -> Vec<&str> {
+        let path = path.trim_start_matches('/');
         self.by_path
             .get(path)
             .map(|v| v.iter().map(String::as_str).collect())
@@ -103,6 +128,22 @@ impl ContentsIndex {
             .get(package)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Resolve a user-supplied package name to an index key: exact
+    /// match first, else a unique `section/name` suffix match (index
+    /// keys are section-qualified like `main/bash`, but users type
+    /// `bash`).
+    pub fn resolve_package(&self, name: &str) -> Option<String> {
+        if self.by_package.contains_key(name) {
+            return Some(name.to_string());
+        }
+        let suffix = format!("/{name}");
+        let mut it = self.by_package.keys().filter(|k| k.ends_with(&suffix));
+        match (it.next(), it.next()) {
+            (Some(k), None) => Some(k.clone()),
+            _ => None,
+        }
     }
 
     /// Packages owning any path containing `needle` (case-sensitive substring).
@@ -131,30 +172,69 @@ impl ContentsIndex {
 mod tests {
     use super::*;
 
-    const CONTENTS: &str = "Package: bash\n /bin/bash\n /bin/sh\n\nPackage: coreutils\n /bin/ls\n /bin/cat\n /usr/bin/dir\n\nPackage: zlib1g\n /lib/x86_64-linux-gnu/libz.so.1\n";
+    // real Contents-amd64 records: "<path>  <section>/<pkg>[,<section>/<pkg>…]"
+    const CONTENTS: &str = "bin/bash                                     shell/bash\n\
+                             bin/sh                                       shell/bash,dash/dash\n\
+                             usr/bin/ls                                   utils/coreutils\n\
+                             usr/share/doc/coreutils/README               utils/coreutils\n\
+                             usr/lib/x86_64-linux-gnu/libz.so.1           libs/zlib1g=1:1.3\n\
+                             usr/share/iannix/Tools/JavaScript Library.js sound/iannix\n";
 
     #[test]
     fn parses_packages_and_paths() {
         let idx = ContentsIndex::parse(CONTENTS).unwrap();
-        assert_eq!(idx.len(), 3);
-        assert_eq!(idx.packages(), vec!["bash", "coreutils", "zlib1g"]);
-        assert_eq!(idx.files_of("bash"), &["/bin/bash", "/bin/sh"]);
+        assert_eq!(idx.len(), 5);
+        assert_eq!(
+            idx.packages(),
+            vec![
+                "dash/dash",
+                "libs/zlib1g",
+                "shell/bash",
+                "sound/iannix",
+                "utils/coreutils"
+            ]
+        );
+        // paths are stored without a leading slash, as in the index
+        assert_eq!(idx.files_of("shell/bash"), &["bin/bash", "bin/sh"]);
+        assert_eq!(idx.files_of("utils/coreutils").len(), 2);
     }
 
     #[test]
     fn owners_lookup() {
         let idx = ContentsIndex::parse(CONTENTS).unwrap();
-        assert_eq!(idx.owners("/bin/ls"), vec!["coreutils"]);
-        assert!(idx.owners("/nonexistent").is_empty());
+        // comma-separated co-owners on one line; leading '/' ignored
+        assert_eq!(idx.owners("/bin/sh"), vec!["dash/dash", "shell/bash"]);
+        assert!(idx.owners("nonexistent").is_empty());
     }
 
     #[test]
     fn substring_search() {
         let idx = ContentsIndex::parse(CONTENTS).unwrap();
-        let hits = idx.search("/bin/");
-        // /bin/bash,/bin/sh (bash); /bin/ls,/bin/cat (coreutils); /usr/bin/dir no
-        assert!(hits.iter().any(|(p, _)| *p == "/bin/ls"));
-        assert!(hits.iter().any(|(p, _)| *p == "/bin/bash"));
+        let hits = idx.search("usr/bin/");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "usr/bin/ls");
+        assert_eq!(hits[0].1, vec!["utils/coreutils"]);
+    }
+
+    #[test]
+    fn path_with_spaces_and_version_suffix() {
+        let idx = ContentsIndex::parse(CONTENTS).unwrap();
+        // filename containing spaces still resolves; =version stripped
+        assert_eq!(
+            idx.owners("usr/share/iannix/Tools/JavaScript Library.js"),
+            vec!["sound/iannix"]
+        );
+        assert_eq!(
+            idx.owners("usr/lib/x86_64-linux-gnu/libz.so.1"),
+            vec!["libs/zlib1g"]
+        );
+    }
+
+    #[test]
+    fn junk_lines_skipped() {
+        // header-ish or malformed lines produce no records
+        let idx = ContentsIndex::parse("FILE LOCATION\njust-a-path\n  \n").unwrap();
+        assert!(idx.is_empty());
     }
 
     #[test]

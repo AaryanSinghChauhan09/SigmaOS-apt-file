@@ -100,7 +100,11 @@ fn main() -> ExitCode {
                 Some(p) => p,
                 None => usage(),
             };
-            for p in index.files_of(pkg) {
+            let key = match index.resolve_package(pkg) {
+                Some(k) => k,
+                None => return fail(format!("package not in index: {pkg}")),
+            };
+            for p in index.files_of(&key) {
                 println!("{p}");
             }
         }
