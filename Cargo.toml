@@ -7,4 +7,5 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-apt-file"
 
 [dependencies]
+flate2 = "1.1.10"
 thiserror = "2"

@@ -157,6 +157,84 @@ impl ContentsIndex {
         out
     }
 
+    /// Glob search — real `apt-file search` accepts shell-style patterns
+    /// (`*`, `?`). `*` matches any sequence including `/`; `?` one char.
+    /// A pattern without glob chars behaves like `search` (substring), but
+    /// a leading `/` is tolerated.
+    pub fn search_glob(&self, pattern: &str) -> Vec<(&str, Vec<&str>)> {
+        let pat = pattern.trim().trim_start_matches('/');
+        let has_glob = pat.contains('*') || pat.contains('?');
+        let mut out = Vec::new();
+        for (path, pkgs) in &self.by_path {
+            let hit = if has_glob {
+                glob_match(pat, path)
+            } else {
+                path.contains(pat)
+            };
+            if hit {
+                out.push((path.as_str(), pkgs.iter().map(String::as_str).collect()));
+            }
+        }
+        out
+    }
+
+    /// Merge another index into this one (multi-arch / multi-repo Contents
+    /// files are combined by real apt-file).
+    pub fn merge(&mut self, other: ContentsIndex) {
+        for (pkg, paths) in other.by_package {
+            self.by_package.entry(pkg).or_default().extend(paths);
+        }
+        for (path, pkgs) in other.by_path {
+            self.by_path.entry(path).or_default().extend(pkgs);
+        }
+        for paths in self.by_package.values_mut() {
+            paths.sort();
+            paths.dedup();
+        }
+        for pkgs in self.by_path.values_mut() {
+            pkgs.sort();
+            pkgs.dedup();
+        }
+    }
+
+    /// Discover and load Contents index files from a directory — real
+    /// apt-file keeps them under `/var/lib/apt/lists/` as
+    /// `<repo>_Contents-<arch>[.gz|.lz4|.xz]`. Plain and `.gz` are handled;
+    /// other compressions are skipped.
+    pub fn load_dir(dir: impl AsRef<std::path::Path>) -> ComponentResult<Self> {
+        let mut idx = ContentsIndex::new();
+        let dir = dir.as_ref();
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return Ok(idx);
+        };
+        let mut names: Vec<_> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("Contents-") || n.starts_with("Contents"))
+            .collect();
+        names.sort();
+        for name in names {
+            let p = dir.join(&name);
+            let Ok(bytes) = std::fs::read(&p) else {
+                continue;
+            };
+            // transparent gzip via stored magic
+            let text = if bytes.starts_with(&[0x1f, 0x8b]) {
+                match gunzip(&bytes) {
+                    Some(t) => t,
+                    None => continue,
+                }
+            } else {
+                match String::from_utf8(bytes) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                }
+            };
+            idx.merge(ContentsIndex::parse(&text)?);
+        }
+        Ok(idx)
+    }
+
     /// Number of indexed packages.
     pub fn len(&self) -> usize {
         self.by_package.len()
@@ -166,6 +244,45 @@ impl ContentsIndex {
     pub fn is_empty(&self) -> bool {
         self.by_package.is_empty()
     }
+}
+
+/// Minimal glob matcher supporting `*` (any run) and `?` (one char).
+/// Iterative two-pointer with backtracking on `*`.
+fn glob_match(pat: &str, text: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (usize::MAX, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = pi;
+            star_t = ti;
+            pi += 1;
+        } else if star_p != usize::MAX {
+            pi = star_p + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Inflate a gzip member via flate2 (real Contents files ship compressed).
+fn gunzip(bytes: &[u8]) -> Option<String> {
+    use std::io::Read;
+    let mut out = String::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_string(&mut out)
+        .ok()
+        .map(|_| out)
 }
 
 #[cfg(test)]
@@ -240,5 +357,52 @@ mod tests {
     #[test]
     fn empty_ok() {
         assert!(ContentsIndex::parse("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn glob_search() {
+        let idx = ContentsIndex::parse(CONTENTS).unwrap();
+        // wildcard across directories
+        let hits = idx.search_glob("usr/bin/*");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "usr/bin/ls");
+        // ? single char
+        assert_eq!(idx.search_glob("bin/ba??").len(), 1);
+        // no glob chars → substring, leading / tolerated
+        assert_eq!(idx.search_glob("/usr/share/").len(), 2);
+        assert!(idx.search_glob("nonexistent-*").is_empty());
+    }
+
+    #[test]
+    fn merge_combines_indexes() {
+        let a = ContentsIndex::parse("bin/a  main/pkg-a\n").unwrap();
+        let b = ContentsIndex::parse("bin/b  main/pkg-b\nusr/x  main/pkg-a\n").unwrap();
+        let mut m = a;
+        m.merge(b);
+        assert_eq!(m.files_of("main/pkg-a"), &["bin/a", "usr/x"]);
+        assert_eq!(m.owners("bin/b"), vec!["main/pkg-b"]);
+    }
+
+    #[test]
+    fn load_dir_reads_plain_and_gz() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("aptfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("repoA_Contents-amd64"), "bin/x  main/pkgx\n").unwrap();
+        // gzip-compressed Contents
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(b"bin/y  main/pkgy\n").unwrap();
+        let gz = enc.finish().unwrap();
+        std::fs::write(dir.join("repoB_Contents-i386.gz"), gz).unwrap();
+        // unrelated file ignored
+        std::fs::write(dir.join("Packages-amd64"), "Package: nope\n").unwrap();
+
+        let idx = ContentsIndex::load_dir(&dir).unwrap();
+        assert_eq!(idx.files_of("main/pkgx"), &["bin/x"]);
+        assert_eq!(idx.files_of("main/pkgy"), &["bin/y"]);
+        assert_eq!(idx.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
