@@ -18,23 +18,28 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: apt-file [--file PATH|-] <command>\n\
+const USAGE: &str = "usage: apt-file [--file PATH|-] <command>\n\
          \n\
          commands:\n\
          \x20 search <needle>   search paths (substring)\n\
          \x20 owners <path>     packages owning an exact path\n\
          \x20 files <package>   paths shipped by a package\n\
-         \x20 list              list package names"
-    );
+         \x20 list              list package names";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+        help();
     }
     let mut file: Option<String> = None;
     let mut rest = Vec::new();
