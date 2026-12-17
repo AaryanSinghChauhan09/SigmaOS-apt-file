@@ -1,13 +1,17 @@
 //! SigmaOS-apt-file — query a Debian `Contents` index.
 //!
-//! `apt-file [--file PATH|-] <command>`:
+//! `apt-file [--file PATH|-] [-i|--ignore-case] [-l|--package-only] [--json] <command>`:
 //!   search <needle>   paths matching a substring, with owning packages
 //!   owners <path>     packages owning an exact path
-//!   files <package>   paths shipped by a package
+//!   files|show <pkg>  paths shipped by a package
 //!   list              package names in the index
 //!
 //! Input defaults to stdin when --file is omitted or `-`.
 
+#![forbid(unsafe_code)]
+#![deny(clippy::all)]
+
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::process::ExitCode;
 
@@ -18,12 +22,13 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-const USAGE: &str = "usage: apt-file [--file PATH|-] <command>\n\
+const USAGE: &str =
+    "usage: apt-file [--file PATH|-] [-i|--ignore-case] [-l|--package-only] [--json] <command>\n\
          \n\
          commands:\n\
          \x20 search <needle>   search paths (substring)\n\
          \x20 owners <path>     packages owning an exact path\n\
-         \x20 files <package>   paths shipped by a package\n\
+         \x20 files <package>   paths shipped by a package (alias: show)\n\
          \x20 list              list package names";
 
 fn usage() -> ! {
@@ -36,23 +41,37 @@ fn help() -> ! {
     std::process::exit(0);
 }
 
+fn json_escape(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         help();
     }
     let mut file: Option<String> = None;
+    let mut ignore_case = false;
+    let mut package_only = false;
+    let mut json = false;
     let mut rest = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--file" {
-            i += 1;
-            match args.get(i) {
-                Some(p) => file = Some(p.clone()),
-                None => usage(),
+        match args[i].as_str() {
+            "--file" | "-f" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => file = Some(p.clone()),
+                    None => usage(),
+                }
             }
-        } else {
-            rest.push(args[i].clone());
+            "--ignore-case" | "-i" => ignore_case = true,
+            "--package-only" | "-l" => package_only = true,
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return fail(format!("unknown option: {other}"));
+            }
+            other => rest.push(other.to_string()),
         }
         i += 1;
     }
@@ -85,9 +104,64 @@ fn main() -> ExitCode {
                 Some(n) => n,
                 None => usage(),
             };
-            for (path, pkgs) in index.search(needle) {
-                for pkg in pkgs {
-                    println!("{path}: {pkg}");
+            let matches: Vec<(&str, Vec<&str>)> = if ignore_case {
+                let lower_needle = needle.to_lowercase();
+                index
+                    .packages()
+                    .into_iter()
+                    .flat_map(|pkg| {
+                        index
+                            .files_of(pkg)
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|p| p.to_lowercase().contains(&lower_needle))
+                            .map(move |p| (p, pkg))
+                    })
+                    .fold(
+                        std::collections::BTreeMap::<&str, Vec<&str>>::new(),
+                        |mut acc, (p, pkg)| {
+                            acc.entry(p).or_default().push(pkg);
+                            acc
+                        },
+                    )
+                    .into_iter()
+                    .collect()
+            } else {
+                index.search(needle)
+            };
+
+            if package_only {
+                let pkgs: BTreeSet<&str> = matches
+                    .iter()
+                    .flat_map(|(_, ps)| ps.iter().copied())
+                    .collect();
+                if json {
+                    let items: Vec<String> = pkgs.iter().map(|p| json_escape(p)).collect();
+                    println!("[{}]", items.join(","));
+                } else {
+                    for p in pkgs {
+                        println!("{p}");
+                    }
+                }
+            } else if json {
+                let items: Vec<String> = matches
+                    .iter()
+                    .flat_map(|(path, pkgs)| {
+                        pkgs.iter().map(move |pkg| {
+                            format!(
+                                "{{\"path\":{},\"package\":{}}}",
+                                json_escape(path),
+                                json_escape(pkg)
+                            )
+                        })
+                    })
+                    .collect();
+                println!("[{}]", items.join(","));
+            } else {
+                for (path, pkgs) in matches {
+                    for pkg in pkgs {
+                        println!("{path}: {pkg}");
+                    }
                 }
             }
         }
@@ -96,11 +170,17 @@ fn main() -> ExitCode {
                 Some(p) => p,
                 None => usage(),
             };
-            for pkg in index.owners(path) {
-                println!("{pkg}");
+            let owners = index.owners(path);
+            if json {
+                let items: Vec<String> = owners.iter().map(|p| json_escape(p)).collect();
+                println!("[{}]", items.join(","));
+            } else {
+                for pkg in owners {
+                    println!("{pkg}");
+                }
             }
         }
-        "files" => {
+        "files" | "show" => {
             let pkg = match rest.first() {
                 Some(p) => p,
                 None => usage(),
@@ -109,13 +189,25 @@ fn main() -> ExitCode {
                 Some(k) => k,
                 None => return fail(format!("package not in index: {pkg}")),
             };
-            for p in index.files_of(&key) {
-                println!("{p}");
+            let files = index.files_of(&key);
+            if json {
+                let items: Vec<String> = files.iter().map(|f| json_escape(f)).collect();
+                println!("[{}]", items.join(","));
+            } else {
+                for p in files {
+                    println!("{p}");
+                }
             }
         }
         "list" => {
-            for p in index.packages() {
-                println!("{p}");
+            let pkgs = index.packages();
+            if json {
+                let items: Vec<String> = pkgs.iter().map(|p| json_escape(p)).collect();
+                println!("[{}]", items.join(","));
+            } else {
+                for p in pkgs {
+                    println!("{p}");
+                }
             }
         }
         _ => usage(),
