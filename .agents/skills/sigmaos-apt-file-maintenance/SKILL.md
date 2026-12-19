@@ -1,6 +1,6 @@
 ---
 name: sigmaos-apt-file-maintenance
-description: Maintain SigmaOS-apt-file (system): Debian Contents-index parser + file-to-package search (apt-file-inspired): owners(), search(), files_of().
+description: "Maintain SigmaOS-apt-file (system): Debian Contents-index parser + file-to-package search (apt-file-inspired): owners(), search(), files_of()."
 ---
 
 # SigmaOS-apt-file Maintenance & Parity Skill
