@@ -7,7 +7,7 @@ description = "Debian Contents-index parser + file-to-package search (apt-file-i
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["apt-file", "sigmaos-apt-file"]
 depends_on = []
 
 [maturity]
