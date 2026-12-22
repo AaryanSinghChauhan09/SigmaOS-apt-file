@@ -4,7 +4,7 @@ Debian Contents-index parser + file-to-package search (apt-file-inspired): owner
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `apt-file`, `sigmaos-apt-file`
 - **Maturity:** Implemented
 - **Language:** rust
 
