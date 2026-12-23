@@ -20,7 +20,7 @@ Use this skill whenever modifying `SigmaOS-apt-file` code, tests, manifests, or 
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
 | **Tier** | Tier 2 |
-| **Provides** | "component" |
+| **Provides** | "apt-file", "sigmaos-apt-file" |
 | **Depends on** | None declared |
 
 ## 2. Current Status
