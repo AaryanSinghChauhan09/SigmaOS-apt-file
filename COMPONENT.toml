@@ -4,6 +4,7 @@ tier = 2
 stability = "beta"
 language = "rust"
 description = "Debian Contents-index parser + file-to-package search (apt-file-inspired): owners(), search(), files_of()."
+license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
