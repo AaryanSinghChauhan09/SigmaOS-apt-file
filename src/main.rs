@@ -23,7 +23,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 }
 
 const USAGE: &str =
-    "usage: apt-file [--file PATH|-] [-i|--ignore-case] [-l|--package-only] [--json] <command>\n\
+    "usage: apt-file [--file PATH|-] [-i|--ignore-case] [-l|--package-only] [--json] [--version] <command>\n\
          \n\
          commands:\n\
          \x20 search <needle>   search paths (substring)\n\
@@ -49,6 +49,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         help();
+    }
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("sigmaos-apt-file {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
     }
     let mut file: Option<String> = None;
     let mut ignore_case = false;
