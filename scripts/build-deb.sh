@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: Debian Contents-index parser + file-to-package search (apt-file-inspired): owners(), search(), files_of().
- Debian Contents-index parser + file-to-package search (apt-file-inspired): owners(), search(), files_of().
+ SigmaOS component: Debian Contents-index parser + file-to-package search (apt-file-inspired): owners(), search(), files_of().
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
