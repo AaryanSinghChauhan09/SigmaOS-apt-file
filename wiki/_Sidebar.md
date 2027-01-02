@@ -2,6 +2,7 @@
 
 - [Home](Home.md)
 - [apt-file_Wiki](apt-file_Wiki.md) — SigmaOS-apt-file Component Wiki
+- [Development-Plan](Development-Plan.md) — SigmaOS-apt-file — Development Plan
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-SigmaOS-apt-file — Regression Matrix
 - [SIGMAOS-APT-FILE_Wiki](SIGMAOS-APT-FILE_Wiki.md) — SigmaOS-SigmaOS-apt-file Component Wiki
 
