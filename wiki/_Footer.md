@@ -1,0 +1,1 @@
+**SigmaOS-apt-file** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-apt-file) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-apt-file/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)
